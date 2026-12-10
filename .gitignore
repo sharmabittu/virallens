@@ -1,0 +1,11 @@
+node_modules/
+.env
+*.env.local
+backend/uploads/
+backend/dist/
+frontend/.next/
+frontend/out/
+.DS_Store
+*.log
+# Xenova model cache
+.cache/
