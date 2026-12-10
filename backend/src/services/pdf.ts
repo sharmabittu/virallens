@@ -45,8 +45,9 @@ function chunkText(text: string, pageNumber: number, startIndex: number): PageCh
 }
 
 export async function parsePdf(filePath: string): Promise<{ chunks: PageChunk[]; pageCount: number }> {
-  // pdfjs-dist is ESM only in v4, so we dynamic-import it
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs' as string) as typeof import('pdfjs-dist');
+  // pdfjs-dist v4 is ESM-only; dynamic import works from CJS Node.js context
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const pdfjs = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as any as typeof import('pdfjs-dist');
 
   const data = new Uint8Array(fs.readFileSync(filePath));
   const doc = await pdfjs.getDocument({ data, useWorkerFetch: false, isEvalSupported: false, useSystemFonts: true }).promise;

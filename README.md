@@ -4,23 +4,38 @@ Upload your PDFs and ask questions in plain language. Answers cite the exact doc
 
 ## Quick Start
 
-**Prerequisites:** Docker, Node.js 20+, an Anthropic API key
+**Prerequisites:** Node.js 20+, Anthropic API key, Postgres with pgvector
+
+### Option A — Docker (recommended)
 
 ```bash
-# 1. Clone and enter the repo
 git clone <repo-url> && cd ViralLens
-
-# 2. Set up environment
-cp .env.example .env
-# Edit .env and fill in your ANTHROPIC_API_KEY
-
-# 3. Start Postgres (with pgvector)
-docker-compose up -d
-
-# 4. Install dependencies + start everything
-npm install
-npm run dev
+cp .env.example .env          # fill in ANTHROPIC_API_KEY
+docker-compose up -d          # starts postgres:16 + pgvector on port 5432
+npm install && npm run dev
 ```
+
+### Option B — Homebrew Postgres (macOS, no Docker)
+
+```bash
+# Install pgvector into your existing Postgres
+brew install pgvector
+
+# Create the database and user
+psql postgres -c "CREATE USER virallens WITH PASSWORD 'virallens';"
+psql postgres -c "CREATE DATABASE virallens OWNER virallens;"
+psql virallens -c "CREATE EXTENSION IF NOT EXISTS vector;"
+
+# Then start the app
+cp .env.example .env          # fill in ANTHROPIC_API_KEY
+npm install && npm run dev
+```
+
+### Option C — Managed Postgres (Supabase, Neon, Railway)
+
+Create a free Postgres instance with pgvector enabled, copy the connection string into `.env` as `DATABASE_URL`, then `npm install && npm run dev`.
+
+---
 
 Frontend: http://localhost:3000  
 Backend: http://localhost:3001
