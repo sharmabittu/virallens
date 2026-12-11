@@ -1,5 +1,7 @@
 # ViralLens — Chat With Your Documents
 
+**GitHub:** https://github.com/sharmabittu/virallens
+
 Upload your PDFs and ask questions in plain language. Answers cite the exact document and page they came from.
 
 ## Quick Start
@@ -15,7 +17,7 @@ psql postgres -c "CREATE USER virallens WITH PASSWORD 'virallens';"
 psql postgres -c "CREATE DATABASE virallens OWNER virallens;"
 
 # Clone and configure
-git clone <repo-url> && cd ViralLens
+git clone https://github.com/sharmabittu/virallens.git && cd virallens
 cp .env.example .env          # fill in GROQ_API_KEY and DATABASE_URL
 
 # Install and run
