@@ -1,10 +1,9 @@
-import Anthropic from '@anthropic-ai/sdk';
+import Groq from 'groq-sdk';
 import { Response } from 'express';
 import { query } from '../db/client';
-import { embedOne } from './embeddings';
 import type { Source } from '../types';
 
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
 interface ChunkRow {
   id: string;
@@ -15,19 +14,32 @@ interface ChunkRow {
 }
 
 export async function retrieveChunks(userId: string, queryText: string, limit = 8): Promise<ChunkRow[]> {
-  const queryEmbedding = await embedOne(queryText);
-  const pgVector = `[${queryEmbedding.join(',')}]`;
-
+  // Full-text search using PostgreSQL tsvector/tsquery
   const rows = await query<ChunkRow>(
     `SELECT dc.id, dc.document_id, d.original_filename AS document_name,
             dc.content, dc.page_number
      FROM document_chunks dc
      JOIN documents d ON d.id = dc.document_id
      WHERE dc.user_id = $1 AND d.status = 'ready'
-     ORDER BY dc.embedding <=> $2
+       AND dc.content_tsv @@ plainto_tsquery('english', $2)
+     ORDER BY ts_rank_cd(dc.content_tsv, plainto_tsquery('english', $2)) DESC
      LIMIT $3`,
-    [userId, pgVector, limit]
+    [userId, queryText, limit]
   );
+
+  // Fallback: if no full-text matches, return top chunks by recency
+  if (rows.length === 0) {
+    return query<ChunkRow>(
+      `SELECT dc.id, dc.document_id, d.original_filename AS document_name,
+              dc.content, dc.page_number
+       FROM document_chunks dc
+       JOIN documents d ON d.id = dc.document_id
+       WHERE dc.user_id = $1 AND d.status = 'ready'
+       ORDER BY dc.chunk_index ASC
+       LIMIT $2`,
+      [userId, limit]
+    );
+  }
 
   return rows;
 }
@@ -78,11 +90,10 @@ export async function streamRagResponse(
   userQuery: string,
   res: Response
 ): Promise<void> {
-  // Set SSE headers
+  // Set SSE headers (CORS already handled by Express cors() middleware)
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   res.flushHeaders();
 
   const sendEvent = (data: object) => {
@@ -109,16 +120,19 @@ export async function streamRagResponse(
     const systemPrompt = buildSystemPrompt(chunks);
     let fullAnswer = '';
 
-    const stream = anthropic.messages.stream({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 1024,
-      system: systemPrompt,
-      messages: [{ role: 'user', content: userQuery }],
+    const stream = await groq.chat.completions.create({
+      model: 'qwen/qwen3.8-27b',
+      max_tokens: 512,
+      stream: true,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userQuery },
+      ],
     });
 
-    for await (const event of stream) {
-      if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-        const text = event.delta.text;
+    for await (const chunk of stream) {
+      const text = chunk.choices[0]?.delta?.content ?? '';
+      if (text) {
         fullAnswer += text;
         sendEvent({ type: 'delta', text });
       }

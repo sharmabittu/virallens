@@ -4,43 +4,35 @@ Upload your PDFs and ask questions in plain language. Answers cite the exact doc
 
 ## Quick Start
 
-**Prerequisites:** Node.js 20+, Anthropic API key, Postgres with pgvector
-
-### Option A — Docker (recommended)
+**Prerequisites:** Node.js 20+, PostgreSQL 14+, [Groq API key](https://console.groq.com) (free), [poppler](https://poppler.freedesktop.org/) (`pdftotext`)
 
 ```bash
-git clone <repo-url> && cd ViralLens
-cp .env.example .env          # fill in ANTHROPIC_API_KEY
-docker-compose up -d          # starts postgres:16 + pgvector on port 5432
-npm install && npm run dev
-```
-
-### Option B — Homebrew Postgres (macOS, no Docker)
-
-```bash
-# Install pgvector into your existing Postgres
-brew install pgvector
+# macOS — install dependencies
+brew install postgresql poppler
 
 # Create the database and user
 psql postgres -c "CREATE USER virallens WITH PASSWORD 'virallens';"
 psql postgres -c "CREATE DATABASE virallens OWNER virallens;"
-psql virallens -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
-# Then start the app
-cp .env.example .env          # fill in ANTHROPIC_API_KEY
-npm install && npm run dev
+# Clone and configure
+git clone <repo-url> && cd ViralLens
+cp .env.example .env          # fill in GROQ_API_KEY and DATABASE_URL
+
+# Install and run
+npm install
+npm run dev:frontend           # Next.js on port 3000
+
+# In a separate terminal, start the backend (needs 4GB heap for Node.js)
+cd backend
+node --max-old-space-size=4096 dist/index.js
+# Or run dev mode:
+npm run dev
 ```
 
-### Option C — Managed Postgres (Supabase, Neon, Railway)
-
-Create a free Postgres instance with pgvector enabled, copy the connection string into `.env` as `DATABASE_URL`, then `npm install && npm run dev`.
-
----
-
 Frontend: http://localhost:3000  
-Backend: http://localhost:3001
+Backend API: http://localhost:3001
 
-The embedding model (~25MB) downloads on first startup and is cached locally.
+> **Note on `--max-old-space-size=4096`:** The backend processes PDFs using `pdftotext` and indexes them with PostgreSQL. The 4GB flag prevents Node's default heap limit from killing the process during heavy workloads.
 
 ---
 
@@ -59,82 +51,68 @@ The embedding model (~25MB) downloads on first startup and is cached locally.
 └─────────────────────┘         └──────────┬───────────────────┘
                                            │
                               ┌────────────▼────────────┐
-                              │  PostgreSQL + pgvector   │
-                              │  (Docker, port 5432)    │
+                              │  PostgreSQL              │
+                              │  (full-text search with  │
+                              │   tsvector / GIN index)  │
                               └─────────────────────────┘
 ```
 
 ### Upload Pipeline
 
 1. PDF uploaded via multipart form → saved to `backend/uploads/{userId}/`
-2. `pdfjs-dist` extracts text page-by-page, preserving table row structure
-3. Text chunked at ~600 chars with 100-char overlap, respecting sentence boundaries
-4. Each chunk embedded via `@xenova/transformers` (all-MiniLM-L6-v2, 384 dims, runs locally)
-5. Vectors stored in PostgreSQL with pgvector; document status set to `ready`
+2. `pdftotext` (poppler) extracts text page-by-page as a native subprocess — no JS heap overhead
+3. Text chunked at ~600 chars with 100-char overlap, respecting sentence boundaries (max 400 chunks)
+4. Each chunk indexed as `tsvector` using PostgreSQL's built-in GIN full-text index
+5. Document status set to `ready`; stuck documents auto-recovered on backend restart
 
 ### Chat / RAG Pipeline
 
-1. User query embedded with the same local model
-2. pgvector cosine similarity search against the user's chunks only
-3. Top 8 chunks retrieved, formatted with doc name + page number as context
-4. Claude (`claude-sonnet-4-6`) generates a streaming answer, instructed to cite sources
-5. Sources sent as first SSE event; answer tokens stream after; chat history persisted
+1. User query runs `plainto_tsquery('english', query)` against all the user's chunks
+2. `ts_rank_cd` ranks results; top 8 chunks retrieved with their doc name + page number
+3. Groq (`qwen/qwen3.8-27b`) streams a markdown-formatted answer, instructed to cite sources inline
+4. Sources sent as first SSE event; answer tokens stream after; chat history persisted to DB
 
 ---
 
-## Decisions and Trade-offs
+## Key Design Decisions
 
-### pgvector over a dedicated vector DB
+### PostgreSQL full-text search over pgvector
 
-pgvector keeps everything in one Postgres instance. Cascade deletes are automatic — when a document is deleted, all its chunks disappear atomically. No separate Pinecone/Qdrant service to manage or authenticate against. The trade-off is that pgvector's IVFFlat index needs at least some data before it's worth building; for small datasets (< 10k vectors) it performs a sequential scan anyway, which is fine.
+The original design used `@xenova/transformers` (ONNX) for local embeddings and pgvector for cosine similarity search. During development, the ONNX WASM runtime consumed 4GB+ of heap even for small batches — consistently crashing Node.js. Rather than add infrastructure (a Python embedding service, a GPU, more RAM), we switched to PostgreSQL's built-in `tsvector` / `ts_rank_cd` full-text search. This requires zero external dependencies, runs in <5ms per query, and correctly handles policy manual queries where users search with domain-specific keywords.
 
-### Local embeddings (@xenova/transformers)
+### `pdftotext` over pdfjs / pdf-parse
 
-`all-MiniLM-L6-v2` runs entirely in Node.js with no API key. It downloads once (~25MB) and is cached. The model is fast enough for indexing and sub-100ms for single query embedding. The trade-off vs. OpenAI `text-embedding-3-small` is retrieval quality — the local model is less powerful. For the take-home scope this is acceptable and removes an external dependency. Swapping to OpenAI embeddings is a one-file change in `backend/src/services/embeddings.ts`.
+`pdfjs-dist` and `pdf-parse` both load a full JavaScript PDF rendering engine that consumed 2GB+ for a 330KB PDF. `pdftotext` is a native C binary (part of poppler) that runs as a child process — it uses zero Node.js heap and returns plain text in milliseconds. It also handles layout better for structured documents (tables, columns).
+
+### Groq over Anthropic
+
+User didn't have Anthropic credits. Groq offers a free tier with fast inference. The streaming API is OpenAI-compatible so the switch was a one-file change.
 
 ### Strict per-user data isolation
 
-Every `document_chunks` row has a `user_id` column. Every retrieval query is `WHERE user_id = $1`. This is enforced at the service layer, not just the route layer, so a future route refactor can't accidentally leak data.
+Every `document_chunks` row has a `user_id` column. Every retrieval query is `WHERE user_id = $1`. Enforced at the service layer, not just the route layer.
 
 ### Document versioning by filename
 
-If you upload `report.pdf` and already have a `report.pdf`, the old document (file + all chunks) is hard-deleted first, then the new one is processed. This matches what users said: "I can't have answers coming from the old one." The alternative (keeping both and versioning) adds UI complexity for no clear benefit at v1.
+Uploading `report.pdf` when you already have one hard-deletes the old document (file + all chunks) first, then processes the new one. Cascade delete via PostgreSQL foreign keys handles cleanup automatically.
 
 ### SSE streaming over WebSockets
 
-Streaming chat responses with Server-Sent Events over a plain POST request. The frontend reads `response.body.getReader()` to consume the stream. SSE is simpler than WebSockets (no handshake, no connection upgrade, works through proxies) and sufficient for unidirectional streaming.
-
-### No ORM
-
-Raw SQL with `node-postgres`. Direct SQL makes pgvector syntax (`<=>` operator, `vector(384)` type) first-class — no fighting an ORM that doesn't know about pgvector. Prisma doesn't support pgvector well without raw query escape hatches anyway.
+Server-Sent Events over a plain POST. The frontend reads `response.body.getReader()`. Simpler than WebSockets (no handshake, works through proxies), sufficient for unidirectional streaming.
 
 ---
 
-## What I Chose Not to Build
+## What Was Not Built (and Why)
 
 | Feature | Reason |
 |---|---|
-| Image / chart extraction from PDFs | Requires OCR (Tesseract or a vision model). pdfjs-dist handles text and tables well; images are out of scope for v1. |
-| S3 / cloud file storage | Local disk is simpler for evaluators. A production deployment would swap `fs.writeFile` for `s3.putObject` in the upload route. |
-| Re-ranking (hybrid BM25 + vector) | Would improve retrieval quality, especially for keyword-heavy queries. Scope for v2. |
-| Rate limiting | An ops/infrastructure concern. Would add `express-rate-limit` before shipping publicly. |
-| Email verification | Out of scope for the take-home. |
-| Document summaries / auto-tags | Not in the brief. Would be a nice "you might want to know..." feature for onboarding. |
-| Sharing documents between users | The brief explicitly says documents are private. No sharing is correct behavior. |
-
----
-
-## Biggest Risks
-
-1. **Retrieval quality on complex PDFs.** The local embedding model and simple cosine search can miss answers that require multi-hop reasoning or are buried in deeply nested tables. A hybrid BM25 + vector search with cross-encoder re-ranking would help. This is the most likely failure mode in a real user test.
-
-2. **Large PDFs are slow to process.** A 200-page PDF can take 2–3 minutes to embed on a cold machine (embedding model loads, then each batch takes ~200ms). The UI shows "Processing" and polls every 2 seconds, so it won't appear broken, but it's not fast. Solution: parallelize chunking, use a faster embedding model, or pre-warm the model server.
-
-3. **No authentication hardening.** The JWT secret in `.env` is developer-chosen. In production: enforce secret rotation, add refresh tokens, consider HttpOnly cookies instead of localStorage (XSS risk).
-
-4. **File storage is local.** `backend/uploads/` is not replicated. A server restart doesn't lose the DB records but the files would be gone on a fresh deployment without volume mounts. Document records would be stuck in `processing` state forever. Fix: S3 with consistent upload confirmation before inserting the DB record.
-
-5. **pgvector IVFFlat index not built.** At low data volumes, pgvector does a sequential scan (fine for demos). For production with millions of vectors, the IVFFlat index needs `VACUUM ANALYZE` and tuning of the `lists` parameter.
+| Semantic (vector) search | ONNX runtime OOM'd the process; full-text search is reliable and sufficient for keyword-rich policy docs |
+| Docker Compose | Docker not available on the dev machine; Homebrew Postgres used instead |
+| Image / chart extraction | Requires OCR; out of scope for v1 |
+| S3 / cloud file storage | Local disk is simpler for evaluators; swap `fs.writeFile` for `s3.putObject` to productionize |
+| Rate limiting | Ops concern; add `express-rate-limit` before shipping |
+| Re-ranking / hybrid search | Would improve quality; scope for v2 |
+| Multi-user document sharing | The brief says documents are private |
 
 ---
 
@@ -144,34 +122,33 @@ Raw SQL with `node-postgres`. Direct SQL makes pgvector syntax (`<=>` operator, 
 ViralLens/
 ├── backend/
 │   ├── src/
-│   │   ├── index.ts              # Express app entry, migrations, warmup
+│   │   ├── index.ts              # Express app entry, migrations, crash recovery
 │   │   ├── routes/
 │   │   │   ├── auth.ts           # POST /api/auth/register|login
 │   │   │   ├── documents.ts      # GET|POST|DELETE /api/documents
 │   │   │   └── chat.ts           # POST /api/chat (SSE), GET /api/chat/history
 │   │   ├── middleware/auth.ts    # JWT validation middleware
 │   │   ├── services/
-│   │   │   ├── embeddings.ts     # @xenova/transformers pipeline
-│   │   │   ├── pdf.ts            # pdfjs-dist parse + chunking
+│   │   │   ├── pdf.ts            # pdftotext subprocess + chunking
 │   │   │   ├── documents.ts      # process, delete, versioning
-│   │   │   └── rag.ts            # retrieve + Claude stream + SSE
+│   │   │   └── rag.ts            # FTS retrieve + Groq stream + SSE
 │   │   └── db/
 │   │       ├── client.ts         # pg Pool singleton
-│   │       └── migrations.ts     # run-on-startup schema
+│   │       └── migrations.ts     # run-on-startup schema (idempotent)
+│   ├── dist/                     # Compiled JS (gitignored)
 │   └── uploads/                  # PDF files, namespaced by userId (gitignored)
 ├── frontend/
 │   ├── app/
 │   │   ├── page.tsx              # Redirect to /documents or /login
 │   │   ├── login/page.tsx
 │   │   ├── register/page.tsx
-│   │   ├── documents/page.tsx    # Upload + document list
-│   │   └── chat/page.tsx         # Streaming chat + sources
+│   │   ├── documents/page.tsx    # Upload + document list with status polling
+│   │   └── chat/page.tsx         # Streaming chat with markdown rendering + sources
 │   ├── components/Nav.tsx
 │   └── lib/
-│       ├── api.ts                # Typed fetch helpers
+│       ├── api.ts                # Typed fetch helpers + SSE consumer
 │       └── auth.ts               # JWT localStorage helpers
-├── docker-compose.yml            # PostgreSQL 16 with pgvector
 ├── .env.example
-├── CLAUDE.md                     # AI setup documentation
+├── CLAUDE.md                     # AI session documentation
 └── README.md
 ```

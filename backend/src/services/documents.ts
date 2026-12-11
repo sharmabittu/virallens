@@ -2,7 +2,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { query, queryOne } from '../db/client';
 import { parsePdf } from './pdf';
-import { embed } from './embeddings';
 import type { Document } from '../types';
 
 export async function processDocument(docId: string, userId: string, filePath: string): Promise<void> {
@@ -17,27 +16,12 @@ export async function processDocument(docId: string, userId: string, filePath: s
       return;
     }
 
-    // Embed all chunks
-    const texts = chunks.map((c) => c.text);
-    const embeddings = await embed(texts);
-
-    // Insert chunks in batches
-    const batchSize = 50;
-    for (let i = 0; i < chunks.length; i += batchSize) {
-      const batch = chunks.slice(i, i + batchSize);
-      const batchEmbeds = embeddings.slice(i, i + batchSize);
-
-      for (let j = 0; j < batch.length; j++) {
-        const chunk = batch[j];
-        const embedding = batchEmbeds[j];
-        const pgVector = `[${embedding.join(',')}]`;
-
-        await query(
-          `INSERT INTO document_chunks (document_id, user_id, content, page_number, chunk_index, embedding)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [docId, userId, chunk.text, chunk.pageNumber, chunk.chunkIndex, pgVector]
-        );
-      }
+    for (const chunk of chunks) {
+      await query(
+        `INSERT INTO document_chunks (document_id, user_id, content, page_number, chunk_index, content_tsv)
+         VALUES ($1, $2, $3, $4, $5, to_tsvector('english', $3))`,
+        [docId, userId, chunk.text, chunk.pageNumber, chunk.chunkIndex]
+      );
     }
 
     await query(
@@ -64,12 +48,10 @@ export async function deleteDocument(docId: string, userId: string): Promise<boo
 
   if (!doc) return false;
 
-  // Hard-delete file from disk
   if (fs.existsSync(doc.file_path)) {
     fs.unlinkSync(doc.file_path);
   }
 
-  // DB delete cascades to document_chunks
   await query('DELETE FROM documents WHERE id=$1 AND user_id=$2', [docId, userId]);
   return true;
 }

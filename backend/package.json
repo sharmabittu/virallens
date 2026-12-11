@@ -4,19 +4,21 @@
   "private": true,
   "main": "dist/index.js",
   "scripts": {
-    "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
+    "dev": "NODE_OPTIONS='--max-old-space-size=4096' ts-node-dev --respawn --transpile-only src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.37.0",
+    "@types/pdf-parse": "^1.1.5",
     "@xenova/transformers": "^2.17.2",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.18.2",
+    "groq-sdk": "^0.9.1",
     "jsonwebtoken": "^9.0.2",
     "multer": "^1.4.5-lts.1",
+    "pdf-parse": "^1.1.1",
     "pdfjs-dist": "^4.9.155",
     "pg": "^8.11.3",
     "sharp": "^0.35.6"

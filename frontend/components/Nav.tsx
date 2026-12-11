@@ -1,13 +1,18 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { clearAuth, getUser } from '@/lib/auth';
+import { clearAuth, getUser, type AuthUser } from '@/lib/auth';
 
 export default function Nav() {
   const pathname = usePathname();
   const router = useRouter();
-  const user = getUser();
+  const [user, setUser] = useState<AuthUser | null>(null);
+
+  useEffect(() => {
+    setUser(getUser());
+  }, []);
 
   function logout() {
     clearAuth();

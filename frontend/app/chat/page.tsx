@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
+import ReactMarkdown from 'react-markdown';
 import Nav from '@/components/Nav';
 import { chat as chatApi, Source } from '@/lib/api';
 import { isLoggedIn } from '@/lib/auth';
@@ -127,13 +128,15 @@ export default function ChatPage() {
             >
               <div className={`max-w-[80%] space-y-2 ${msg.role === 'user' ? 'items-end' : 'items-start'} flex flex-col`}>
                 <div
-                  className={`px-4 py-3 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${
+                  className={`px-4 py-3 rounded-2xl text-sm leading-relaxed ${
                     msg.role === 'user'
-                      ? 'bg-indigo-600 text-white rounded-br-sm'
-                      : 'bg-gray-800 text-gray-100 rounded-bl-sm'
+                      ? 'bg-indigo-600 text-white rounded-br-sm whitespace-pre-wrap'
+                      : 'bg-gray-800 text-gray-100 rounded-bl-sm prose prose-sm prose-invert max-w-none'
                   }`}
                 >
-                  {msg.content}
+                  {msg.role === 'user' ? msg.content : (
+                    <ReactMarkdown>{msg.content}</ReactMarkdown>
+                  )}
                   {msg.streaming && (
                     <span className="inline-block w-1 h-4 bg-gray-400 animate-pulse ml-0.5 align-middle" />
                   )}

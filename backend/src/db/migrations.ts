@@ -3,8 +3,6 @@ import { getPool } from './client';
 export async function runMigrations(): Promise<void> {
   const pool = getPool();
 
-  await pool.query(`CREATE EXTENSION IF NOT EXISTS vector`);
-
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
       id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -35,14 +33,26 @@ export async function runMigrations(): Promise<void> {
       content       TEXT NOT NULL,
       page_number   INT NOT NULL,
       chunk_index   INT NOT NULL,
-      embedding     vector(384) NOT NULL
+      content_tsv   tsvector
     )
   `);
 
-  // Index only if it doesn't exist — ivfflat requires at least 1 row to train, so we skip for now
-  // and add it via a separate migration after data is present. The plain index is enough for dev.
+  // Add content_tsv column if upgrading from the old vector schema
+  await pool.query(`
+    ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS content_tsv tsvector
+  `);
+
+  // Drop old vector embedding column if present
+  await pool.query(`
+    ALTER TABLE document_chunks DROP COLUMN IF EXISTS embedding
+  `);
+
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_chunks_user_id ON document_chunks (user_id)
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_chunks_tsv ON document_chunks USING GIN (content_tsv)
   `);
 
   await pool.query(`
